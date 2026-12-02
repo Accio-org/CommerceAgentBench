@@ -4,16 +4,19 @@ import argparse
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TextIO
 from unittest import mock
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from bench_core import cli
 from bench_core.harnesses.openclaw.runner import (
     _openclaw_is_relay_mode,
     inject_openclaw_models_config,
@@ -46,9 +49,8 @@ def _load_by_path(module_name: str, relative_path: str):
     return module
 
 
-redact_config_secrets = _load_by_path(
-    "batch_runner_test", "scripts/run_bench.py"
-).redact_config_secrets
+batch_runner = _load_by_path("batch_runner_test", "scripts/run_bench.py")
+redact_config_secrets = batch_runner.redact_config_secrets
 
 
 _SHIM_PATH = (
@@ -124,6 +126,66 @@ class _FakeEndpoint:
     @property
     def requests(self) -> list[dict[str, object]]:
         return self.server.requests  # type: ignore[attr-defined,no-any-return]
+
+
+class RunDirectoryTests(unittest.TestCase):
+    def test_batch_rejects_duplicate_id_before_overwriting_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            config = root / "batch.yaml"
+            config.write_text("run_id: smoke\ntasks:\n  - synthetic-task\n", encoding="utf-8")
+            runs_dir = root / "runs"
+            argv = ["run_bench.py", "--config", str(config)]
+
+            def run_task_stub(cmd: list[str], *, stdout: TextIO, **_kwargs: object) -> SimpleNamespace:
+                run_id = cmd[cmd.index("--run-id") + 1]
+                output_dir = Path(cmd[cmd.index("--output-dir") + 1])
+                verifier_dir = output_dir / run_id / "verifier"
+                if verifier_dir.exists():
+                    # A startup failure on the rerun writes no new reward.
+                    stdout.write("startup failed\n")
+                    return SimpleNamespace(returncode=1)
+                verifier_dir.mkdir(parents=True)
+                (verifier_dir / "final_reward.json").write_text(
+                    '{"passed": true, "score": 1.0}', encoding="utf-8"
+                )
+                stdout.write("first run passed\n")
+                return SimpleNamespace(returncode=0)
+
+            with (
+                mock.patch.object(batch_runner, "RUNS_DIR", runs_dir),
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(batch_runner.subprocess, "run", side_effect=run_task_stub) as run_task,
+            ):
+                self.assertEqual(batch_runner.main(), 0)
+                summary_path = runs_dir / "smoke" / "summary.json"
+                log_path = runs_dir / "smoke" / "logs" / "01-synthetic-task.command.log"
+                first_summary = summary_path.read_bytes()
+                self.assertTrue(json.loads(first_summary)["results"][0]["passed"])
+
+                with self.assertRaisesRegex(SystemExit, "already exists.*--run-id"):
+                    batch_runner.main()
+
+                run_task.assert_called_once()
+                self.assertEqual(summary_path.read_bytes(), first_summary)
+                self.assertEqual(log_path.read_text(encoding="utf-8"), "first run passed\n")
+
+    def test_single_task_rejects_duplicate_id_before_starting_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            run_dir = Path(tmp_dir) / "smoke"
+            output = run_dir / "workspace" / "outputs" / "previous.txt"
+            output.parent.mkdir(parents=True)
+            output.write_text("first run output", encoding="utf-8")
+            with mock.patch.object(
+                cli, "start_container", side_effect=AssertionError("unexpected runtime start")
+            ) as start_container:
+                with self.assertRaisesRegex(SystemExit, "already exists.*--run-id"):
+                    cli.main([
+                        "run", "api-amazon-margin-floor-audit",
+                        "--output-dir", tmp_dir, "--run-id", "smoke",
+                    ])
+            start_container.assert_not_called()
+            self.assertEqual(output.read_text(encoding="utf-8"), "first run output")
 
 
 class PublicJudgeApiTests(unittest.TestCase):

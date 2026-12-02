@@ -389,6 +389,10 @@ runs/<run_id>/
     └── manifest.json  agent/  verifier/  workspace/outputs/  screenshots/  container/
 ```
 
+Use a new `--run-id` when repeating a task or collection in the same output
+directory. The runner rejects existing run paths so each attempt keeps its own
+logs, artifacts, and verifier results.
+
 ## Contributing
 
 **We are asking for your mock environments.** A benchmark with a fixed task set
