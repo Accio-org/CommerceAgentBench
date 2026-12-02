@@ -704,9 +704,13 @@ def main() -> int:
     image = get_nested(config, "runtime.image") or DEFAULT_OPENCLAW_IMAGE
     run_id = get_nested(config, "run_id") or f"domain-v1-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     instance_dir = RUNS_DIR / run_id
+    try:
+        instance_dir.mkdir(parents=True)
+    except FileExistsError:
+        raise SystemExit(f"Run output path already exists: {instance_dir}. Use a new --run-id.") from None
     task_runs_dir = instance_dir / "tasks"
     logs_dir = instance_dir / "logs"
-    logs_dir.mkdir(parents=True, exist_ok=True)
+    logs_dir.mkdir()
 
     resolved_config = {
         **config,

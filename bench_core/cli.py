@@ -2729,12 +2729,16 @@ def run_task(args: argparse.Namespace) -> int:
 
     run_id = args.run_id or f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{spec.task_id}"
     run_dir = (Path(args.output_dir).expanduser().resolve() if args.output_dir else RUNS_DIR) / run_id
+    try:
+        run_dir.mkdir(parents=True)
+    except FileExistsError:
+        raise SystemExit(f"Run output path already exists: {run_dir}. Use a new --run-id.") from None
     agent_dir = run_dir / "agent"
     verifier_dir = run_dir / "verifier"
     container_dir = run_dir / "container"
     workspace_dir = run_dir / "workspace"
     for directory in (agent_dir, verifier_dir, container_dir, workspace_dir):
-        directory.mkdir(parents=True, exist_ok=True)
+        directory.mkdir()
 
     args.env = validate_env(args.env)
     source_login_state_dir = Path(args.login_state_dir).expanduser().resolve() if args.login_state_dir else None
